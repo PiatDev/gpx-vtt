@@ -58,6 +58,7 @@ label{display:block;font-size:13px;color:var(--mut);margin:8px 0 3px}
 .steps li::before{counter-increment:s;content:counter(s);color:var(--mut);font-size:12px;width:20px}
 .steps li.lia{color:var(--acc2)}
 .tag{display:inline-block;background:var(--hl);border-radius:6px;padding:0 6px;font-size:11px;margin-right:3px}
+#locBtn{width:34px;height:34px;font-size:18px;line-height:30px;text-align:center;background:#fff;color:#222;border-radius:4px;cursor:pointer;padding:0;border:0}
 #drop{position:fixed;inset:0;background:rgba(47,107,58,.25);border:4px dashed var(--acc);display:none;align-items:center;justify-content:center;font-size:22px;z-index:2000;pointer-events:none}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:8px;z-index:3000;display:none;max-width:90vw}
 .help h3{font-size:15px;margin:14px 0 4px}
@@ -125,7 +126,7 @@ label{display:block;font-size:13px;color:var(--mut);margin:8px 0 3px}
           <option>Finir par une longue descente</option>
         </select>
         <label>Départ</label>
-        <div class="row"><input id="pStartTxt" placeholder="Lieu ou clic sur la carte"><button class="nf sm" id="pStartPick">Sur la carte</button></div>
+        <div class="row"><input id="pStartTxt" placeholder="Lieu ou clic sur la carte"><button class="nf sm" id="pStartPick">Sur la carte</button><button class="nf sm" id="pStartGps">Ma position</button></div>
         <div id="endWrap" style="display:none"><label>Arrivée</label>
         <div class="row"><input id="pEndTxt" placeholder="Lieu ou clic sur la carte"><button class="nf sm" id="pEndPick">Sur la carte</button></div></div>
         <label>Envies et précisions</label>
@@ -174,6 +175,10 @@ label{display:block;font-size:13px;color:var(--mut);margin:8px 0 3px}
           <button class="p" id="planGpx">Exporter GPX</button>
           <button id="planSave">Ajouter à la bibliothèque</button>
         </div>
+        <div class="row" style="margin-top:8px">
+          <button id="planKml">KML (Google Earth)</button>
+          <button id="planShare">Ouvrir dans une appli</button>
+        </div>
         <button style="margin-top:8px;width:100%" id="askAdjust">Copier une demande d'ajustement</button>
       </div>
     </section>
@@ -191,6 +196,11 @@ label{display:block;font-size:13px;color:var(--mut);margin:8px 0 3px}
       </ol>
       <h3>Envoyer sur le Rider 750 SE</h3>
       <p>Le fichier exporté est une trace GPX 1.1 avec altitude. Importez-le dans l'appli Bryton Active (import de parcours GPX) ou copiez-le par câble USB selon la méthode prévue par votre version du GPS.</p>
+      <h3>Voir dans Organic Maps ou Google Earth</h3>
+      <p><b>Organic Maps</b> : « Ouvrir dans une appli » propose de partager le GPX vers Organic Maps quand le téléphone le permet. Sinon le fichier GPX est téléchargé : ouvrez-le depuis le dossier Téléchargements et choisissez Organic Maps.</p>
+      <p><b>Google Earth</b> : bouton « KML », puis dans Google Earth : Projets &gt; Nouveau projet &gt; Importer un fichier KML (version web ou appli), ou Fichier &gt; Ouvrir dans Google Earth Pro.</p>
+      <h3>Ma position</h3>
+      <p>Le bouton ◎ sur la carte affiche votre position. Dans Planifier, « Ma position » la prend comme point de départ. Le navigateur demande l'autorisation la première fois (l'adresse doit être en https, ce qui est le cas en ligne).</p>
       <h3>Hors connexion</h3>
       <p>La bibliothèque fonctionne sans réseau une fois la page chargée. Le fond de carte et les liaisons demandent une connexion.</p>
     </section>
@@ -255,6 +265,19 @@ function toGPX(name,pts,withTime){
   }
   out.push('</trkseg></trk>','</gpx>','');
   return out.join('\n');
+}
+function toKML(name,pts){
+  const c=pts.map(p=>p[1].toFixed(6)+','+p[0].toFixed(6)+(p[2]!=null?','+p[2].toFixed(1):'')).join(' ');
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>'+esc(name)+'</name>'+
+  '<Style id="t"><LineStyle><color>ffbf5f1f</color><width>4</width></LineStyle></Style>'+
+  '<Placemark><name>Départ</name><Point><coordinates>'+pts[0][1].toFixed(6)+','+pts[0][0].toFixed(6)+'</coordinates></Point></Placemark>'+
+  '<Placemark><name>'+esc(name)+'</name><styleUrl>#t</styleUrl><LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>'+c+'</coordinates></LineString></Placemark></Document></kml>\n';
+}
+async function shareFile(name,text,type){
+  try{const f=new File([text],name,{type});
+    if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});return;}
+  }catch(e){if(e&&e.name==='AbortError')return;}
+  download(name,text,type);toast('Fichier téléchargé : ouvrez-le avec Organic Maps depuis vos téléchargements',5000);
 }
 function download(name,text,type){
   const b=new Blob([text],{type:type||'application/gpx+xml'});
@@ -427,6 +450,20 @@ L.control.layers(base,null,{position:'topright'}).addTo(map);
 map.on('baselayerchange',e=>LS.set('base',e.name));
 const libLayer=L.layerGroup().addTo(map),netLayer=L.layerGroup(),planLayer=L.layerGroup().addTo(map),mkLayer=L.layerGroup().addTo(map);
 let hoverMk=null;
+const locLayer=L.layerGroup().addTo(map);let myPos=null;
+function locate(){
+  return new Promise((res,rej)=>{
+    if(!navigator.geolocation){rej(new Error('Géolocalisation non disponible sur ce navigateur'));return;}
+    navigator.geolocation.getCurrentPosition(p=>{
+      myPos=[p.coords.latitude,p.coords.longitude];locLayer.clearLayers();
+      L.circle(myPos,{radius:p.coords.accuracy,weight:1,color:'#1a73e8',fillOpacity:.1,interactive:false}).addTo(locLayer);
+      L.circleMarker(myPos,{radius:7,color:'#fff',weight:2,fillColor:'#1a73e8',fillOpacity:1}).bindTooltip('Ma position (±'+Math.round(p.coords.accuracy)+' m)').addTo(locLayer);
+      map.setView(myPos,Math.max(map.getZoom(),15));res(myPos);
+    },e=>rej(new Error(e.code===1?'Autorisation de localisation refusée':'Position introuvable')),{enableHighAccuracy:true,timeout:15000,maximumAge:30000});
+  });
+}
+const LocCtl=L.Control.extend({options:{position:'topleft'},onAdd(){const d=L.DomUtil.create('div','leaflet-bar');const b=L.DomUtil.create('button','',d);b.id='locBtn';b.title='Ma position';b.textContent='◎';L.DomEvent.disableClickPropagation(d);b.onclick=()=>locate().catch(e=>toast(e.message,4000));return d;}});
+new LocCtl().addTo(map);
 const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 /* ---------- Profil ---------- */
@@ -501,12 +538,18 @@ function renderDetail(){
   if(!t){d.innerHTML='';return;}
   d.innerHTML='<div class="box"><h3>'+esc(t.name)+'</h3>'+statsHtml(t.stats)+
   '<label>Nom</label><input id="dName" value="'+esc(t.name)+'"><label>Étiquettes (séparées par des virgules)</label><input id="dTags" value="'+esc((t.tags||[]).join(', '))+'">'+
-  '<div class="row" style="margin-top:8px"><button id="dSave">Enregistrer</button><button class="p" id="dGpx">Exporter GPX</button><button id="dDel">Supprimer</button></div></div>';
+  '<div class="row" style="margin-top:8px"><button id="dSave">Enregistrer</button><button class="p" id="dGpx">Exporter GPX</button><button id="dDel">Supprimer</button></div>'+
+  '<div class="row" style="margin-top:8px"><button id="dKml">KML (Google Earth)</button><button id="dShare">Ouvrir dans une appli</button></div></div>';
+  $('#dKml').onclick=()=>exportKML(t.name,t.pts);
+  $('#dShare').onclick=()=>openInApp(t.name,t.pts);
   $('#dSave').onclick=async()=>{t.name=$('#dName').value.trim()||t.name;t.tags=$('#dTags').value.split(',').map(s=>s.trim()).filter(Boolean);await DB.put(t);net=null;renderLib();toast('Enregistré');};
   $('#dGpx').onclick=()=>exportGPX(t.name,t.pts,true);
   $('#dDel').onclick=async()=>{if(!d.dataset.c){d.dataset.c=1;$('#dDel').textContent='Confirmer la suppression';setTimeout(()=>{delete d.dataset.c;const b=$('#dDel');if(b)b.textContent='Supprimer';},4000);return;}
     delete d.dataset.c;await DB.del(t.id);traces=traces.filter(x=>x.id!==t.id);selId=null;net=null;renderLib();showLibTrace();toast('Trace supprimée');};
 }
+function lightPts(pts){return simplify(pts.map(x=>x.slice()),2).filter((x,i,a)=>i===0||hav(a[i-1],x)>0.5);}
+function exportKML(name,pts){download(safeName(name)+'.kml',toKML(name,lightPts(pts)),'application/vnd.google-earth.kml+xml');toast('KML exporté pour Google Earth');}
+function openInApp(name,pts){shareFile(safeName(name)+'.gpx',toGPX(name,lightPts(pts),false),'application/gpx+xml');}
 function exportGPX(name,pts,withTime){
   const p=simplify(pts.map(x=>x.slice()),2).filter((x,i,a)=>i===0||hav(a[i-1],x)>0.5);
   download(safeName(name)+'.gpx',toGPX(name,p,withTime));
@@ -563,6 +606,7 @@ function drawMarkers(){
   if(start)L.marker(start,{title:'Départ'}).bindTooltip('Départ').addTo(mkLayer);
   if(end&&$('#pType').value==='aller')L.marker(end,{title:'Arrivée'}).bindTooltip('Arrivée').addTo(mkLayer);
 }
+$('#pStartGps').onclick=async()=>{try{const p=await locate();start=p;LS.set('start',p);$('#pStartTxt').value='Ma position ('+p[0].toFixed(5)+', '+p[1].toFixed(5)+')';LS.set('f.pStartTxt',$('#pStartTxt').value);drawMarkers();}catch(e){toast(e.message,4000);}};
 $('#pStartPick').onclick=()=>{pick='start';toast('Touchez la carte pour placer le départ');};
 $('#pEndPick').onclick=()=>{pick='end';toast('Touchez la carte pour placer l’arrivée');};
 map.on('click',e=>{
@@ -759,6 +803,8 @@ $('#steps').addEventListener('click',e=>{
 $('#stUndo').onclick=()=>{plan.steps.pop();assemble();};
 $('#stClear').onclick=()=>{plan.steps=[];assemble();};
 $('#planGpx').onclick=()=>{if(!plan.pts||plan.pts.length<2){toast('Aucun tracé à exporter');return;}exportGPX($('#planName').value.trim()||'Sortie',plan.pts,false);};
+$('#planKml').onclick=()=>{if(!plan.pts||plan.pts.length<2){toast('Aucun tracé');return;}exportKML($('#planName').value.trim()||'Sortie',plan.pts);};
+$('#planShare').onclick=()=>{if(!plan.pts||plan.pts.length<2){toast('Aucun tracé');return;}openInApp($('#planName').value.trim()||'Sortie',plan.pts);};
 $('#planSave').onclick=async()=>{
   if(!plan.pts||plan.pts.length<2){toast('Aucun tracé');return;}
   const pts=plan.pts.map(p=>[p[0],p[1],p[2],null]);
